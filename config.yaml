@@ -1,0 +1,217 @@
+# DeepShield v2.0 — Complete Configuration
+# AI Handoff: All parameters live here. Never hardcode in notebooks.
+
+project:
+  name: "DeepShield Deepfake Detection v2.0"
+  version: "2.0.0"
+  author: "Khubaib & Tehzeeb-ul-Hassan"
+  institution: "Institute for Art and Culture, Lahore"
+
+# ─────────────────────────────────────────
+# PATHS
+# ─────────────────────────────────────────
+dirs:
+  datasets: "datasets/"           # Raw Kaggle downloads (Kaggle only)
+  all_videos: "all_videos/"       # Organized symlinks (Kaggle only)
+  npz: "npz/"                     # Preprocessed .npz shards (transfer to local)
+  checkpoints: "checkpoints/"     # Trained model weights
+  logs: "logs/"                   # TensorBoard logs
+  reports: "reports/"             # Evaluation outputs, plots
+  backend_checkpoints: "apps/server/checkpoints/"
+
+# ─────────────────────────────────────────
+# DATASETS (Kaggle slugs)
+# ─────────────────────────────────────────
+datasets:
+  celebdf:
+    slug: "reubensuju/celeb-df-v2"
+    type: "video"
+    real_dirs: ["Celeb-real", "YouTube-real"]
+    fake_dirs: ["Celeb-synthesis"]
+  ffpp:
+    slug: "xdxd003/ff-c23"
+    type: "video"
+    real_dirs: ["original_sequences/youtube/c23/videos"]
+    fake_dirs: ["manipulated_sequences/Deepfakes/c23/videos"]
+  wilddeepfake:
+    slug: "doosexe/voxear-faces-wilddeepfake"
+    type: "npy"
+    real_dirs: ["train/real", "val/real"]
+    fake_dirs: ["train/fake", "val/fake"]
+  dfdc_preview:
+    slug: "deepfake-detection-challenge"
+    type: "video"
+    real_dirs: ["dfdc_train_part_0/real"]
+    fake_dirs: ["dfdc_train_part_0/fake"]
+
+# ─────────────────────────────────────────
+# PREPROCESSING (NB00 — Kaggle GPU)
+# ─────────────────────────────────────────
+preprocessing:
+  image_size: 224
+  landmark_dim: 19              # FIXED — 7+4+2+4+2 geometric features
+  dct_top_k: 64                 # Top-64 DCT coefficients
+  dct_block_size: 8             # 8×8 DCT blocks
+  chunk_size: 500               # Faces per .npz shard
+  num_workers: 12                 # Kaggle: 12, Local: 4
+  blur_threshold: 20.0          # Default; overridden per-dataset below
+  frame_sample_rate: 5            # Extract every Nth frame
+  max_frames_per_video: 30        # Max frames per video
+  min_face_size: 80               # Minimum face size in pixels
+  face_detector: "insightface"    # CPU-only in threading
+  face_model: "buffalo_l"         # InsightFace model
+  landmark_model: "facemesh"    # MediaPipe FaceMesh
+  
+  # Per-dataset blur thresholds
+  blur_thresholds:
+    wilddeepfake: 15.0
+    celebdf: 30.0
+    ffpp: 30.0
+    dfdc_preview: 30.0
+    default: 20.0
+
+  # Temporal sequence settings
+  temporal:
+    enabled: true                 # NEW: temporal modeling
+    seq_length: 8                 # Frames per sequence
+    seq_stride: 4                 # Stride between sequences
+
+# ─────────────────────────────────────────
+# TRAINING (NB01–NB04 — Local GTX 980M)
+# ─────────────────────────────────────────
+training:
+  batch_size: 8                   # GTX 980M 8GB safe
+  accum_steps: 4                  # Effective batch = 32
+  epochs: 15                      # Increased from 10 for better convergence
+  lr: 0.0001                      # Head learning rate
+  lr_backbone: 0.00001            # Backbone fine-tuning rate (differential LR)
+  lr_temporal: 0.0001             # Temporal branch LR
+  weight_decay: 0.0001
+  warmup_epochs: 2
+  mixed_precision: true           # FP16 saves ~40% VRAM
+  num_workers: 4
+  pin_memory: true
+  prefetch_factor: 2
+  persistent_workers: true
+  seed: 42
+  val_split: 0.15
+  
+  # Cross-dataset evaluation
+  cross_dataset:
+    enabled: true
+    fold_strategy: "leave_one_out"  # Train on 3, validate on 1
+  
+  # TTA
+  tta:
+    enabled: true
+    passes: 5
+    augmentations: ["hflip", "brightness", "contrast"]
+  
+  # Early stopping
+  early_stopping:
+    enabled: true
+    patience: 5
+    monitor: "val_auc"
+    mode: "max"
+
+# ─────────────────────────────────────────
+# MODEL ARCHITECTURE
+# ─────────────────────────────────────────
+models:
+  nb01_efficientnetb4:
+    backbone: "efficientnet_b4"
+    backbone_dim: 1792
+    pretrained: true
+    drop_rate: 0.3
+  
+  nb02_xception:
+    backbone: "xception"
+    backbone_dim: 2048
+    pretrained: true
+    drop_rate: 0.3
+  
+  nb03_vit:
+    backbone: "vit_base_patch16_224"
+    backbone_dim: 768
+    pretrained: true
+    drop_rate: 0.3
+  
+  nb04_convnext:
+    backbone: "convnext_base"
+    backbone_dim: 1024
+    pretrained: true
+    drop_rate: 0.3
+
+# ─────────────────────────────────────────
+# FUSION ARCHITECTURE
+# ─────────────────────────────────────────
+fusion:
+  # Branch 1: Temporal (CNN backbone → GRU)
+  temporal:
+    hidden_size: 256
+    num_layers: 2
+    dropout: 0.3
+    bidirectional: false
+  
+  # Branch 2: Frequency (DCT → Learnable MLP)
+  frequency:
+    input_dim: 64
+    hidden_dims: [128, 64]
+    dropout: 0.3
+  
+  # Branch 3: Landmarks (19-dim → MLP)
+  landmarks:
+    input_dim: 19
+    hidden_dims: [64, 32, 16]
+    dropout: 0.3
+  
+  # Fusion head
+  head:
+    hidden_dims: [512, 128]
+    dropout: [0.3, 0.15]
+
+# ─────────────────────────────────────────
+# ENSEMBLE (NB05)
+# ─────────────────────────────────────────
+ensemble:
+  strategy: "weighted_soft_voting"
+  weight_by: "val_auc"
+  temperature: 1.0
+
+# ─────────────────────────────────────────
+# INFERENCE / DEPLOYMENT
+# ─────────────────────────────────────────
+inference:
+  device: "auto"                  # auto, cuda, cpu
+  batch_size: 16
+  seq_length: 8
+  confidence_threshold: 0.5
+  
+  # Export
+  export:
+    onnx: true
+    torchscript: true
+    quantize: false               # INT8 quantization (experimental)
+
+# ─────────────────────────────────────────
+# BACKEND (Node.js + FastAPI)
+# ─────────────────────────────────────────
+backend:
+  node_port: 3000
+  fastapi_port: 8000
+  max_file_size_mb: 100
+  allowed_formats: [".mp4", ".avi", ".mov", ".jpg", ".jpeg", ".png", ".webp"]
+  timeout_seconds: 60
+
+# ─────────────────────────────────────────
+# FRONTEND
+# ─────────────────────────────────────────
+frontend:
+  title: "DeepShield Signal Lab"
+  theme: "dark"
+  primary_color: "#00f5ff"        # Signal cyan
+  accent_color: "#f59e0b"         # Amber
+  danger_color: "#ef4444"         # Red
+  fonts:
+    heading: "Space Grotesk"
+    mono: "JetBrains Mono"
