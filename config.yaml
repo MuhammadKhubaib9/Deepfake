@@ -11,13 +11,74 @@ project:
 # PATHS
 # ─────────────────────────────────────────
 dirs:
-  datasets: "datasets/"           # Raw Kaggle downloads (Kaggle only)
-  all_videos: "all_videos/"       # Organized symlinks (Kaggle only)
-  npz: "npz/"                     # Preprocessed .npz shards (transfer to local)
-  checkpoints: "checkpoints/"     # Trained model weights
-  logs: "logs/"                   # TensorBoard logs
-  reports: "reports/"             # Evaluation outputs, plots
+  datasets: "datasets/"
+  all_videos: "all_videos/"
+  npz: "npz/"
+  checkpoints: "checkpoints/"
+  logs: "logs/"
+  reports: "reports/"
   backend_checkpoints: "apps/server/checkpoints/"
+
+# ─────────────────────────────────────────
+# KAGGLE-SPECIFIC PATHS (auto-detected)
+# ─────────────────────────────────────────
+kaggle:
+  input_npz: "/kaggle/input/deepshield-npz/npz/"
+  output_dir: "/kaggle/working/"
+  checkpoints_dir: "/kaggle/working/checkpoints/"
+
+# ─────────────────────────────────────────
+# MODEL REGISTRY — Add/Remove models here
+# ─────────────────────────────────────────
+# Each entry defines a model that can be trained and used.
+# To add a new model: copy an entry, change the key and backbone.
+# The system auto-detects which models have checkpoints available.
+model_registry:
+  efficientnetb4:
+    name: "EfficientNet-B4"
+    backbone: "efficientnet_b4"
+    backbone_dim: 1792
+    pretrained: true
+    drop_rate: 0.3
+    description: "Best accuracy/speed tradeoff"
+    enabled: true
+
+  xception:
+    name: "Xception"
+    backbone: "xception"
+    backbone_dim: 2048
+    pretrained: true
+    drop_rate: 0.3
+    description: "Strong deepfake baseline"
+    enabled: true
+
+  vit:
+    name: "ViT-B/16"
+    backbone: "vit_base_patch16_224"
+    backbone_dim: 768
+    pretrained: true
+    drop_rate: 0.3
+    description: "Transformer diversity"
+    enabled: true
+
+  convnext:
+    name: "ConvNeXt-Base"
+    backbone: "convnext_base"
+    backbone_dim: 1024
+    pretrained: true
+    drop_rate: 0.3
+    description: "Modern CNN design"
+    enabled: true
+
+  # Example: Add your own model here
+  # resnet50:
+  #   name: "ResNet-50"
+  #   backbone: "resnet50"
+  #   backbone_dim: 2048
+  #   pretrained: true
+  #   drop_rate: 0.3
+  #   description: "Classic baseline"
+  #   enabled: false
 
 # ─────────────────────────────────────────
 # DATASETS (Kaggle slugs)
@@ -53,7 +114,7 @@ preprocessing:
   dct_top_k: 64                 # Top-64 DCT coefficients
   dct_block_size: 8             # 8×8 DCT blocks
   chunk_size: 500               # Faces per .npz shard
-  num_workers: 12                 # Kaggle: 12, Local: 4
+  num_workers: 12               # Kaggle: 12, Local: 4
   blur_threshold: 20.0          # Default; overridden per-dataset below
   frame_sample_rate: 5            # Extract every Nth frame
   max_frames_per_video: 30        # Max frames per video
@@ -77,22 +138,22 @@ preprocessing:
     seq_stride: 4                 # Stride between sequences
 
 # ─────────────────────────────────────────
-# TRAINING (NB01–NB04 — Local GTX 980M)
+# TRAINING — KAGGLE P100 (16GB VRAM)
 # ─────────────────────────────────────────
 training:
-  batch_size: 8                   # GTX 980M 8GB safe
-  accum_steps: 4                  # Effective batch = 32
-  epochs: 15                      # Increased from 10 for better convergence
+  batch_size: 16                  # P100 16GB VRAM safe
+  accum_steps: 2                  # Effective batch = 32
+  epochs: 15
   lr: 0.0001                      # Head learning rate
   lr_backbone: 0.00001            # Backbone fine-tuning rate (differential LR)
   lr_temporal: 0.0001             # Temporal branch LR
   weight_decay: 0.0001
   warmup_epochs: 2
   mixed_precision: true           # FP16 saves ~40% VRAM
-  num_workers: 4
+  num_workers: 2                  # Kaggle limit
   pin_memory: true
   prefetch_factor: 2
-  persistent_workers: true
+  persistent_workers: false       # Kaggle: false to avoid issues
   seed: 42
   val_split: 0.15
   
@@ -115,32 +176,14 @@ training:
     mode: "max"
 
 # ─────────────────────────────────────────
-# MODEL ARCHITECTURE
+# LOCAL TRAINING — GTX 980M (8GB VRAM)
+# Override training.* values when running locally
 # ─────────────────────────────────────────
-models:
-  nb01_efficientnetb4:
-    backbone: "efficientnet_b4"
-    backbone_dim: 1792
-    pretrained: true
-    drop_rate: 0.3
-  
-  nb02_xception:
-    backbone: "xception"
-    backbone_dim: 2048
-    pretrained: true
-    drop_rate: 0.3
-  
-  nb03_vit:
-    backbone: "vit_base_patch16_224"
-    backbone_dim: 768
-    pretrained: true
-    drop_rate: 0.3
-  
-  nb04_convnext:
-    backbone: "convnext_base"
-    backbone_dim: 1024
-    pretrained: true
-    drop_rate: 0.3
+local_training:
+  batch_size: 8
+  accum_steps: 4
+  num_workers: 4
+  persistent_workers: true
 
 # ─────────────────────────────────────────
 # FUSION ARCHITECTURE
@@ -171,12 +214,14 @@ fusion:
     dropout: [0.3, 0.15]
 
 # ─────────────────────────────────────────
-# ENSEMBLE (NB05)
+# ENSEMBLE
 # ─────────────────────────────────────────
 ensemble:
   strategy: "weighted_soft_voting"
   weight_by: "val_auc"
   temperature: 1.0
+  # Minimum models required for ensemble
+  min_models: 1
 
 # ─────────────────────────────────────────
 # INFERENCE / DEPLOYMENT

@@ -238,9 +238,14 @@ def build_model(model_name: str, use_temporal: bool = False, **kwargs) -> nn.Mod
         "xception": ("xception", 2048),
         "vit_base_patch16_224": ("vit_base_patch16_224", 768),
         "convnext_base": ("convnext_base", 1024),
+        "resnet50": ("resnet50", 2048),
+        "resnet101": ("resnet101", 2048),
+        "efficientnet_b0": ("efficientnet_b0", 1280),
+        "efficientnet_b2": ("efficientnet_b2", 1408),
+        "swin_base_patch4_window7_224": ("swin_base_patch4_window7_224", 1024),
     }
     
-    backbone_name, backbone_dim = name_map.get(model_name, (model_name, 1792))
+    backbone_name, backbone_dim = name_map.get(model_name, (model_name, kwargs.get("backbone_dim", 1792)))
     
     # Load config defaults
     fusion_cfg = config.get("fusion", {})
